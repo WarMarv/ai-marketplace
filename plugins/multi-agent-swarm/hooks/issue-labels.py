@@ -42,7 +42,7 @@ if has_type:
 reason = (
     "Blocked: GitHub Issue ohne Typ-Label\n\n"
     "Jedes Issue benoetigt ein Typ-Label: feature | bug\n\n"
-    "Hinweis: Effort wird als GitHub Project Field gesetzt (High / Medium / Low),\n"
+    "Hinweis: Effort wird als Issue Field gesetzt (High / Medium / Low),\n"
     "nicht mehr als Label.\n\n"
     "Beispiel:\n"
     '  gh issue create --title "..." --body "..." --label "feature"\n\n'
