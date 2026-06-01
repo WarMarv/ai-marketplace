@@ -6,7 +6,7 @@ version: 1.0.0
 
 # /issue
 # Input: Freitext-Beschreibung des Issues (z.B. "Login schlägt bei leerem Token fehl")
-# Output: GitHub Issue anlegen, Effort-Field im Projekt setzen, URL ausgeben
+# Output: GitHub Issue anlegen, Effort als Issue Field setzen (org-repos), URL ausgeben
 
 ## Issue: $ARGUMENTS
 
@@ -75,40 +75,35 @@ Issue angelegt: #<n> — <titel>
 
 ---
 
-## Phase 4 — Effort-Field im GitHub Project setzen
+## Phase 4 — Effort als Issue Field setzen
 
-**1. Projekt ermitteln**
+Issue Fields sind org-weite Felder die mit dem Issue reisen — keine Projektbindung erforderlich.
+API-Version: `2026-03-10` (public preview, erfordert org-owned repo mit aktiviertem Feature).
+
+**1. Verfügbare Field-Schemas abrufen**
 
 ```bash
-gh project list --owner <owner> --format json --limit 10
+gh api -H "X-GitHub-Api-Version: 2026-03-10" \
+  /repos/<owner>/<repo>/issue-field-schemas
 ```
 
-Falls kein Projekt gefunden: Phase 4 überspringen, Hinweis ausgeben dass Effort manuell gesetzt werden muss.
+Falls HTTP 404: Issue Fields nicht verfügbar (kein Org-Repo oder Feature nicht aktiviert) — Phase 4 überspringen, Hinweis ausgeben:
+`Effort-Field nicht gesetzt: Issue Fields erfordert ein Org-Repo mit aktiviertem Feature (public preview).`
 
-**2. Issue zum Projekt hinzufügen**
+**2. Effort-Field-ID und Option-ID ermitteln**
 
-```bash
-gh project item-add <project-number> --owner <owner> --url <issue-url>
-```
+Suche im JSON-Output nach dem Objekt mit `name == "Effort"`. Merke dessen `id` (Field-ID) und die Option-ID für `<effort-wert>` (High / Medium / Low) aus dem `options`-Array.
 
-Merke die zurückgegebene Item-ID und Project-ID.
+Falls kein "Effort"-Field vorhanden: Phase 4 überspringen, Hinweis ausgeben.
 
-**3. Effort-Field-ID und Option-ID ermitteln**
-
-```bash
-gh project field-list <project-number> --owner <owner> --format json
-```
-
-Suche im JSON-Output nach dem Field mit `name == "Effort"`. Merke dessen `id` (Field-ID) und die Option-ID für `<effort-wert>` (High / Medium / Low) aus dem `options`-Array.
-
-**4. Effort setzen**
+**3. Effort setzen**
 
 ```bash
-gh project item-edit \
-  --id <item-id> \
-  --field-id <effort-field-id> \
-  --project-id <project-id> \
-  --single-select-option-id <option-id>
+gh api -H "X-GitHub-Api-Version: 2026-03-10" \
+  --method POST \
+  /repos/<owner>/<repo>/issues/<issue-number>/issue-field-values \
+  -f "issue_field_values[][field_id]=<field-id>" \
+  -f "issue_field_values[][value]=<effort-wert>"
 ```
 
 **Ausgabe:**
