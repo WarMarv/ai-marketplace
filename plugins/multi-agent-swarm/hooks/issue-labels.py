@@ -33,29 +33,19 @@ for m in re.finditer(r'(?:--label|-l)\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))', comma
     labels.extend([l.strip() for l in value.split(",")])
 
 TYPE_LABELS = {"feature", "bug"}
-EFFORT_LABELS = {"effort: S", "effort: M", "effort: L"}
 
 has_type = any(l in TYPE_LABELS for l in labels)
-has_effort = any(l in EFFORT_LABELS for l in labels)
 
-if has_type and has_effort:
+if has_type:
     sys.exit(0)
 
-missing = []
-if not has_type:
-    missing.append("Typ-Label (feature oder bug)")
-if not has_effort:
-    missing.append("Aufwand-Label (effort: S, effort: M oder effort: L)")
-
 reason = (
-    "Blocked: GitHub Issue ohne Pflicht-Labels\n\n"
-    f"Fehlende Labels: {', '.join(missing)}\n\n"
-    "Jedes Issue benoetigt:\n"
-    "  - Ein Typ-Label:     feature | bug\n"
-    "  - Ein Aufwand-Label: effort: S | effort: M | effort: L\n\n"
+    "Blocked: GitHub Issue ohne Typ-Label\n\n"
+    "Jedes Issue benoetigt ein Typ-Label: feature | bug\n\n"
+    "Hinweis: Effort wird als GitHub Project Field gesetzt (High / Medium / Low),\n"
+    "nicht mehr als Label.\n\n"
     "Beispiel:\n"
-    '  gh issue create --title "..." --body "..." \\\n'
-    '    --label "feature" --label "effort: S"\n\n'
+    '  gh issue create --title "..." --body "..." --label "feature"\n\n'
     f"Erkannte Labels: {labels if labels else '(keine)'}"
 )
 
