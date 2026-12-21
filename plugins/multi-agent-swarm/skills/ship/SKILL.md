@@ -1,69 +1,107 @@
 ---
 name: ship
-description: "Ship current changes — creates branch, commits, runs QA (Tester + Reviewer), creates PR, and auto-merges. Input: optional commit message. Flag --skip-tests to skip test checks."
-version: 1.0.0
+description: "Ship current changes — creates branch from the default branch, commits only relevant files, runs QA (Tester + Reviewer), creates PR with issue link, waits for CI, auto-merges and cleans up. Input: optional commit message. Flag --skip-tests to skip test checks."
+version: 1.1.0
 ---
 
 # /ship
 # Input: Commit-Message (optional, z.B. "feat(auth): add login flow")
 #        Flag --skip-tests (optional): Überspringt Test-Generator und Test-Runner in Phase 2 — nur für reine Dokumentations-Änderungen.
-# Output: Branch erstellen → committen → QS → PR erstellen → automatisch mergen
+# Output: Branch → committen → QS → PR → CI abwarten → mergen → aufräumen
 
-Du shippst aktuelle Änderungen ohne Issue-Kontext. Führe alle Phasen vollständig durch — keine Bestätigungen erforderlich, außer bei Blockern.
+Du shippst aktuelle Änderungen ohne Issue-Kontext. Führe alle Phasen vollständig durch — keine Bestätigungen und keine Rückfragen, außer bei echten Blockern (rote Tests durch die eigene Änderung, BLOCKING-Findings, rote CI, Merge-Konflikte).
+
+Der Ablauf ist repo-unabhängig: Nichts darin setzt einen bestimmten Branch-Namen, ein Test-Framework oder eine CI voraus.
 
 **Flag-Erkennung:** Prüfe ob `$ARGUMENTS` das Flag `--skip-tests` enthält.
 - Falls ja: Setze intern `SKIP_TESTS=true` und entferne `--skip-tests` aus der Commit-Message.
 - Falls nein: `SKIP_TESTS=false`.
+
+**Attribution:** Wenn das System (Session-Hinweis) Trailer für Commits oder PR-Texte vorgibt, hänge sie unverändert an jede Commit-Message und jeden PR-Text. Gibt es keine Vorgabe, füge keine hinzu.
+
+---
+
+## Phase 0 — Basis bestimmen
+
+```bash
+git fetch origin
+BASE=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null || git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')
+```
+
+`BASE` ist der Default-Branch des Repos (meist `main`). Verwende im Folgenden immer `origin/$BASE` als Vergleichsstand — nie ein womöglich veraltetes lokales `main`.
+
+Merke dir außerdem, welche Dienste (Docker, Supabase, Dev-Server, Hintergrundprozesse) **du selbst** in diesem Lauf startest — sie werden in Phase 3 wieder beendet.
 
 ---
 
 ## Phase 1 — Branch und Commit
 
 **1. Git-Status prüfen**
-Führe `git status` aus und zeige den aktuellen Branch und uncommitted Changes.
+Führe `git status -sb` und `git log --oneline origin/$BASE..HEAD` aus. Zeige aktuellen Branch, uncommitted Changes und Commits, die dem Branch bereits voraus sind.
 
 **2. Branch sicherstellen**
-Wenn der aktuelle Branch `main` oder `develop` ist: Erstelle einen neuen Feature-Branch.
-- Falls `$ARGUMENTS` vorhanden: Leite den Branch-Namen daraus ab (lowercase, Leerzeichen → Bindestriche, Sonderzeichen entfernen, max. 50 Zeichen).
-  - Beispiel: `"feat(auth): add login"` → `feat/add-login`
-- Falls kein Argument: Branch-Name aus staged/unstaged Dateipfaden oder `feat/changes-<datum>` ableiten.
+Entscheide anhand des Stands, ohne nachzufragen, und gib die Entscheidung in einer Zeile aus:
+
+- Aktueller Branch ist `$BASE` oder `develop`: neuen Branch von `origin/$BASE` anlegen.
+- Aktueller Branch ist ein anderer Branch **und** hat keine Commits vor `origin/$BASE`: neuen Branch von `origin/$BASE` anlegen (die Working-Tree-Änderungen wandern mit).
+- Aktueller Branch hat Commits vor `origin/$BASE`:
+  - Gehören sie erkennbar zur selben Aufgabe (gleiche Issue-Nummer/gleiches Thema in Branch-Name, Argument oder Commit-Messages, oder es gibt keine uncommitteten Änderungen und der Branch soll genau so geshippt werden)? Dann Branch behalten.
+  - Gehören sie nicht dazu? Dann neuen Branch von `origin/$BASE` anlegen, damit fremde Commits nicht mitgeshippt werden. Nenne die ausgelassenen Commits in der Ausgabe.
 
 ```bash
-git checkout -b <branch-name>
+git switch -c <branch-name> origin/$BASE
 ```
+
+Branch-Name:
+- Falls `$ARGUMENTS` vorhanden: daraus ableiten (lowercase, Leerzeichen → Bindestriche, Sonderzeichen entfernen, max. 50 Zeichen). Beispiel: `"feat(auth): add login"` → `feat/add-login`. Steht eine Issue-Nummer darin (`#487`), nimm sie in den Namen auf: `fix/487-<slug>`.
+- Falls kein Argument: aus den geänderten Dateipfaden oder `feat/changes-<datum>` ableiten.
+
+Schlägt `git switch -c` wegen Konflikten mit den Working-Tree-Änderungen fehl: stoppe und melde es.
 
 **3. Änderungen committen**
 Wenn uncommitted Changes vorhanden sind:
-- Führe `git add -A` aus.
-- Commit-Message bestimmen:
-  - Falls `$ARGUMENTS` vorhanden: `$ARGUMENTS` verwenden.
-  - Falls kein Argument: Aus `git diff --staged --stat` eine Conventional-Commit-Message ableiten und ausgeben (damit der User sie sieht).
+- **Kein `git add -A`.** Stage gezielt die Dateien, die zur Änderung gehören (`git add <pfad> ...`).
+- Nicht stagen, aber in der Ausgabe nennen: untracked Verzeichnisse und Dateien, die wie Build-/Cache-/Tool-Artefakte aussehen (z. B. `.vitest/`, `.next/`, `dist/`, `*.log`, `.DS_Store`), sowie alles, was Secrets enthalten könnte (`.env*`, Schlüssel, Credentials). Secrets stagest du nie.
+- Zeige `git diff --staged --stat`.
+- Commit-Message: `$ARGUMENTS`, falls vorhanden, sonst eine Conventional-Commit-Message aus dem Diff (ausgeben, damit der User sie sieht). Hänge die Attribution-Trailer an.
 
 ```bash
-git commit -m "<message>"
+git commit -F - <<'EOF'
+<message>
+
+<Trailer laut Attribution>
+EOF
 ```
 
-Wenn keine Änderungen vorhanden sind (alles bereits committed): Melde dies und fahre direkt mit Phase 2 fort.
+Wenn keine Änderungen vorhanden sind (alles bereits committed): melde dies und fahre direkt mit Phase 2 fort.
 
 ---
 
 ## Phase 2 — Qualitätssicherung
 
+Alle Diffs laufen gegen `origin/$BASE...HEAD`.
+
 **1. Test Generator**
-Falls `SKIP_TESTS=true`: Überspringe diesen Schritt — melde `Test Generator: SKIPPED (--skip-tests)`.
+Falls `SKIP_TESTS=true`: überspringe — melde `Test Generator: SKIPPED (--skip-tests)`.
 Falls `SKIP_TESTS=false`: Lese `agents/test-generator.md` vollständig und agiere als Test-Generator-Rolle.
-Führe `git diff main` aus und prüfe, ob die Änderungen ausreichend Tests haben.
-Gib fehlende Tests als Liste aus — format: `MISSING: [UNIT|INTEGRATION|E2E] test_<behavior>`
+Führe `git diff origin/$BASE...HEAD` aus und prüfe, ob die Änderungen ausreichend Tests haben.
+Gib fehlende Tests als Liste aus — Format: `MISSING: [UNIT|INTEGRATION|E2E] test_<behavior>`
 
 **2. Test Runner**
-Falls `SKIP_TESTS=true`: Überspringe diesen Schritt — melde `Test Runner: SKIPPED (--skip-tests)`.
+Falls `SKIP_TESTS=true`: überspringe — melde `Test Runner: SKIPPED (--skip-tests)`.
 Falls `SKIP_TESTS=false`: Lese `agents/test-runner.md` vollständig und agiere als Test-Runner-Rolle.
-Führe die vorhandene Test-Suite aus und berichte Ergebnis im Format aus `agents/test-runner.md`.
-Wenn Tests fehlschlagen: Stoppe und weise auf die Failures hin — fahre nicht mit Schritt 3 fort.
+Ermittle die Prüfkommandos des Projekts aus `CLAUDE.md`, `package.json`-Scripts, `Makefile` o. Ä. und führe Tests sowie vorhandene Typecheck- und Lint-Schritte aus. Berichte im Format aus `agents/test-runner.md`.
+
+Wenn Tests fehlschlagen, klassifiziere jeden Fehler:
+- Prüfe, ob derselbe Test auch auf `origin/$BASE` ohne deine Änderung fehlschlägt. Nutze dafür ein temporäres Worktree (`git worktree add <tmp> origin/$BASE`, Abhängigkeiten per Symlink einbinden) und räume es danach weg. **Kein `git stash`** — es riskiert Verlust uncommitteter Arbeit.
+- **Neu** (nur mit deiner Änderung rot): Stoppe und weise auf die Failures hin — fahre nicht mit Schritt 3 fort.
+- **Vorbestehend** (auch auf `origin/$BASE` rot): als `PRE-EXISTING` melden, nicht beheben, weitermachen. Lässt sich das nicht prüfen (z. B. Umgebung nicht reproduzierbar), behandle den Fehler als neu.
+
+Brauchst du für die Tests einen Dienst (z. B. lokale Datenbank, Docker), dann starte ihn und notiere ihn für die Aufräum-Phase.
 
 **3. Reviewer**
 Lese `agents/reviewer.md` vollständig und agiere als Reviewer-Rolle.
-Reviewe `git diff main` nach den Prinzipien aus `agents/reviewer.md`.
+Reviewe `git diff origin/$BASE...HEAD` nach den Prinzipien aus `agents/reviewer.md`.
 Format: `[BLOCKING | SUGGESTION] file:line — Problem — Warum — Fix`
 Wenn nichts auffällt: explizit bestätigen.
 
@@ -75,19 +113,21 @@ Führe den Refactor durch, dann zurück zu Schritt 3.
 **5. Checkpoint-Report**
 
 ```
-Branch:         <branch-name>
+Branch:         <branch-name> (Basis: origin/<BASE>)
 Commit:         <message>
-Test Runner:    PASS / FAIL (<n> Tests, <n> Failures) | SKIPPED (--skip-tests)
+Test Runner:    PASS / FAIL (<n> Tests, <n> neue Failures) | SKIPPED (--skip-tests)
+Vorbestehend:   <n> Failures auch auf origin/<BASE> / keine
 Test Generator: <n> fehlende Tests / keine | SKIPPED (--skip-tests)
 Reviewer:       <n> Blocking, <n> Suggestions
+Nicht gestaged: <Liste> / keine
 ```
 
-Wenn Tests fehlschlagen oder BLOCKING-Findings vorliegen: Stoppe und weise auf die offenen Punkte hin.
+Wenn neue Test-Failures oder BLOCKING-Findings vorliegen: Stoppe und weise auf die offenen Punkte hin.
 Ansonsten: Fahre **automatisch mit Phase 3 fort** — keine Bestätigung erforderlich.
 
 ---
 
-## Phase 3 — PR erstellen und mergen
+## Phase 3 — PR, CI, Merge, Aufräumen
 
 **1. Branch pushen**
 ```bash
@@ -95,37 +135,50 @@ git push -u origin <branch>
 ```
 
 **2. PR erstellen oder existierenden nutzen**
-Prüfe ob für den aktuellen Branch bereits ein offener PR existiert:
+Prüfe ob für den Branch bereits ein offener PR existiert:
 
 ```bash
-gh pr list --head <branch>
+gh pr list --head <branch> --state open
 ```
 
 - Falls ja: PR-Nummer merken, keinen neuen PR erstellen.
-- Falls nein: PR erstellen mit:
-  - Titel: Commit-Message (ohne Conventional-Commit-Präfix falls gewünscht)
-  - Body: Änderungszusammenfassung aus `git log main..HEAD --oneline`
+- Falls nein: PR erstellen.
+
+PR-Titel: Commit-Message.
+PR-Body (deutsch, knapp, nur Belegtes):
+- `Closes #N`, wenn eine Issue-Nummer in `$ARGUMENTS`, im Branch-Namen oder in den Commit-Messages steht. Keine Nummer erfinden.
+- Ursache bzw. Motivation und was geändert wurde (nicht nur `git log --oneline`).
+- Tests: was lief, mit Ergebnis; vorbestehende Fehler als solche kennzeichnen.
+- Nicht geprüft: was du nicht verifiziert hast.
+- Attribution-Zeilen laut Vorgabe am Ende.
 
 ```bash
-gh pr create --title "<titel>" --body "$(cat <<'EOF'
-## Was wurde geändert
-- <änderung 1>
-- <änderung 2>
-EOF
-)"
+gh pr create --base "$BASE" --title "<titel>" --body-file <datei>
 ```
 
-**3. PR mergen**
+**3. CI abwarten**
+```bash
+gh pr checks <pr-number> --watch --fail-fast
+```
+- Alle Checks grün oder `skipped`: weiter.
+- Es gibt keine Checks: weiter.
+- Ein Check ist rot: **nicht mergen.** Stoppe, nenne den Check und den Fehlergrund (`gh run view --log-failed`), und räume trotzdem in Schritt 5 auf.
+
+**4. PR mergen**
 ```bash
 gh pr merge <pr-number> --squash --delete-branch
 ```
+Schlägt der Merge wegen Konflikten oder Branch-Schutzregeln fehl: Stoppe und melde den Grund.
 
-**4. Lokal auf main rebasen**
+Danach lokal aktualisieren:
 ```bash
-git checkout main && git pull origin main
+git switch "$BASE" && git pull --ff-only
 ```
 
-**5. Abschluss**
-Gib die PR-URL und Bestätigung des Merges aus.
+**5. Aufräumen**
+Beende alles, was du in diesem Lauf selbst gestartet hast (Datenbank-/Docker-Dienste, Dev-Server, Hintergrundprozesse), und entferne temporäre Worktrees. Ohne Rückfrage. Beende nichts, was du nicht selbst gestartet hast.
+
+**6. Abschluss**
+Gib die PR-URL und die Bestätigung des Merges aus (oder, bei Stopp, den offenen Punkt).
 
 > Änderungen geshippt. Führe jetzt `/clear` aus, um den Kontext zurückzusetzen.
