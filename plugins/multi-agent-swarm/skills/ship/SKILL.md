@@ -7,7 +7,7 @@ version: 1.1.0
 # /ship
 # Input: Commit-Message (optional, z.B. "feat(auth): add login flow")
 #        Flag --skip-tests (optional): Überspringt Test-Generator und Test-Runner in Phase 2 — nur für reine Dokumentations-Änderungen.
-# Output: Branch → committen → QS → PR → CI abwarten → mergen → aufräumen
+# Output: Branch → committen → QS → PR → lokale CI + CI abwarten → mergen → aufräumen
 
 Du shippst aktuelle Änderungen ohne Issue-Kontext. Führe alle Phasen vollständig durch — keine Bestätigungen und keine Rückfragen, außer bei echten Blockern (rote Tests durch die eigene Änderung, BLOCKING-Findings, rote CI, Merge-Konflikte).
 
@@ -157,12 +157,45 @@ gh pr create --base "$BASE" --title "<titel>" --body-file <datei>
 ```
 
 **3. CI abwarten**
+
+Es zählen zwei Quellen: eine lokale CI des Projekts (falls vorhanden) und die Checks am PR.
+
+**3a. Lokale CI ausführen (falls vorhanden)**
+
+Ein Projekt hat eine lokale CI, wenn `scripts/ci-local.sh` existiert oder `CLAUDE.md` bzw. `package.json` (`ci:local`) eine nennt. Vertrag von `scripts/ci-local.sh`: `scripts/ci-local.sh --report <pr-number>` prüft den gepushten PR-Stand, meldet ihn als Commit-Status `ci-local` und endet nur bei Erfolg mit 0. Andere Kommandos so aufrufen, wie das Projekt sie dokumentiert.
+
+- Liegt das Skript auf `origin/$BASE`, führe **diese** Version aus (temporäres Worktree von `origin/$BASE`), damit ein PR seine eigene Prüfung nicht abschwächen kann. Sonst die Version des Branches.
+- Beende vorher die Dienste, die du selbst gestartet hast. Belegen fremde Dienste (z. B. der Dev-Server des Users) nötige Ports, beende sie nicht, sondern melde das und stoppe.
+- Dauert der Lauf länger als das Tool-Timeout, starte ihn im Hintergrund und warte auf das Ende.
+- Rot: **nicht mergen.** Nenne den fehlgeschlagenen Schritt und das Log.
+
+**3b. Checks am PR abwarten**
+
 ```bash
 gh pr checks <pr-number> --watch --fail-fast
 ```
 - Alle Checks grün oder `skipped`: weiter.
 - Es gibt keine Checks: weiter.
-- Ein Check ist rot: **nicht mergen.** Stoppe, nenne den Check und den Fehlergrund (`gh run view --log-failed`), und räume trotzdem in Schritt 5 auf.
+- Ein Check ist rot: sieh dir mit `gh pr checks <pr-number>` **alle** roten Checks an und prüfe, ob ihre Jobs überhaupt gestartet sind:
+
+```bash
+SHA=$(gh pr view <pr-number> --json headRefOid --jq .headRefOid)
+gh api "repos/{owner}/{repo}/commits/$SHA/check-runs" --jq '.check_runs[] | select(.conclusion=="failure") | .id' |
+  while read id; do gh api "repos/{owner}/{repo}/check-runs/$id/annotations" --jq '.[].message'; done
+```
+
+**3c. Entscheiden**
+
+| Lage | Folge |
+|---|---|
+| Lokale CI (falls vorhanden) und alle PR-Checks grün | mergen |
+| Lokale CI grün, und **jeder** rote Check wurde nie gestartet (Annotation `The job was not started because …`, z. B. Actions-Kontingent aufgebraucht) | mergen, im Abschluss nennen |
+| Lokale CI rot, oder ein Check ist gelaufen und fehlgeschlagen | **nicht mergen** |
+| Jobs nie gestartet und keine lokale CI | **nicht mergen** |
+
+Bei „nicht mergen": Stoppe, nenne den Check und den Fehlergrund (`gh run view --log-failed`), und räume trotzdem in Schritt 5 auf.
+
+Starten keine Actions-Jobs, laufen auch die Workflows nach dem Merge nicht. Ändert der PR etwas, das ein Workflow bei Push auf `$BASE` ausrollen würde (z. B. Datenbank-Migrationen oder ein Deployment, siehe `.github/workflows/`), dann merge nicht von selbst: nenne, was von Hand nachzuholen wäre, und frage.
 
 **4. PR mergen**
 ```bash
